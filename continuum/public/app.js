@@ -1879,7 +1879,7 @@ function sourceFirst(node) {
 function journeyLine(j) {
   if (!j) return 'Today';
   return [`Day ${j.day} of your walk`, j.met && `${j.met} ${j.met === 1 ? 'idea' : 'ideas'} met`,
-    j.streak >= 2 && `${j.streak} days in a row`].filter(Boolean).join(' · ');
+    !j.quiet && j.weeks >= 2 && `${j.weeks} weeks running`].filter(Boolean).join(' · ');
 }
 
 function doneView(data, { reveal = false } = {}) {
@@ -2274,8 +2274,7 @@ function showJournal() {
       : h('section', { class: 'diary-block' }, h('h2', {}, 'Your views over time'),
         h('p', { class: 'muted small' }, 'When you say what you think in Talk, or in your answers, Continuum notes your views and goals here, with the date. Later it brings them back to compare, and to choose ideas for you.'),
         doors());
-    const again = h('p', { class: 'muted small', style: 'margin-top:28px' },
-      h('button', { type: 'button', class: 'link', style: 'padding:0', onclick: () => tour() }, 'Take the spoken tour again'));
+    const again = null; // the guide's own setting below (guideSetting) has Play it again
     const cs = await api(`/api/cases?date=${today()}`).catch(() => null);
     const working = cs?.cases.some((c) => c.status === 'open') && h('section', { class: 'diary-block' },
       h('h2', {}, 'What you are working through'),
@@ -2295,7 +2294,7 @@ function showJournal() {
     const yourData = h('section', { class: 'diary-block' }, h('h2', {}, 'Your words, your data'),
       h('p', { class: 'muted small' }, 'What Continuum keeps, where, and who can see it; download everything or delete everything.'),
       h('button', { type: 'button', class: 'btn ghost', onclick: () => showPrivacy() }, 'Where your words go'));
-    render(youChips, h('h1', {}, 'Diary of discovery'), h('p', { class: 'muted' }, summary), planLine, learnedLine, unfinishedBlock, recentBlock, road, pathBlock, working, views, journey, roads, threads, entries, again, keepOnPhone(), replySetting(), nudgeSetting(), yourDetails(), yourData);
+    render(youChips, h('h1', {}, 'Diary of discovery'), h('p', { class: 'muted' }, summary), planLine, learnedLine, unfinishedBlock, recentBlock, road, pathBlock, working, views, journey, roads, threads, entries, again, keepOnPhone(), replySetting(), nudgeSetting(), guideSetting(), yourDetails(), yourData);
   });
 }
 
@@ -3561,14 +3560,18 @@ const TOUR_KEY = 'continuum.tour';
 const TOUR = [
   { text: 'Welcome: a journey of discovery: the ideas that shaped how we think, what we value and how we live, from philosophers, prophets, scientists, artists and judges. Not just to learn what they thought, but to discover what you think.' },
   { text: 'Most of what we believe, we picked up without choosing it. Continuum helps you test those beliefs, borrow the best ideas people have had, and use them on real life: a decision, a disagreement, a hard week.' },
+  { text: 'It is for anyone who wants to think a little more clearly about their own life. No background needed, nothing to study, and nothing is graded.' },
   { target: '.tabs [data-nav=trainer]', text: 'The Trainer: one true story at a time from the world of thought, over a painting. After each, choose: another, say what you think, or go deeper. Every choice shapes what comes next, and now and then it will push you a little.' },
+  { text: 'When a question asks what you think, write a line or two, as plain as you like. There is no wrong answer. Continuum reads it, ties it to an idea or a thinker, and remembers it for next time.' },
   { target: '.tabs [data-nav=campus]', text: 'The Campus: every room is open. The galleries, the map, Talk, working through a problem, the psychology room, the debates, the Parthenon, the paths to practice. Wander in anywhere.' },
   { target: '.tabs [data-nav=you]', text: 'You: your diary, everything you write, and your views over time. When your thinking shifts, it notices and asks what changed. Review shows your week.' },
   { target: '#listen', text: 'Two small touches: tap Listen to hear any idea read aloud. And pinch the screen to make the words bigger, and to look closer at the picture.' },
-  { text: 'The debates: an invitation, not a test. Nothing is graded.' },
+  { text: 'That is the whole guide. You can play it again any time from You. Last, the debates: an invitation, not a test.' },
 ];
 let tourState = null;
-function tour({ fromStart = true } = {}) {
+// The guide's place and switches live on the server (so a skip stays off on every device); this phone keeps a copy.
+const saveGuide = (body) => api('/api/guide', { method: 'POST', body }).catch(() => null);
+function tour({ from = 0, voice = true } = {}) {
   endTour();
   const box = h('div', { class: 'tour', role: 'dialog', 'aria-label': 'Tour of Continuum' });
   const spot = h('div', { class: 'tour-spot', 'aria-hidden': 'true' });
@@ -3576,12 +3579,13 @@ function tour({ fromStart = true } = {}) {
   const text = h('p', { class: 'tour-text' });
   const bar = h('div', { class: 'tour-bar' }, h('span'));
   const back = h('button', { type: 'button', class: 'chip' }, 'Back');
-  const play = h('button', { type: 'button', class: 'chip' }, 'Pause');
+  const play = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(!voice) }, voice ? 'Mute voice' : 'Voice on');
   const next = h('button', { type: 'button', class: 'btn' }, 'Next');
-  const skip = h('button', { type: 'button', class: 'link' }, 'Skip the tour');
+  const skip = h('button', { type: 'button', class: 'link' }, 'Skip guide');
   box.append(spot, h('div', { class: 'tour-card' }, h('div', { class: 'row' }, count, skip), bar, text, h('div', { class: 'row tour-buttons' }, h('div', {}, back, play), next)));
   document.body.append(box);
-  const st = tourState = { i: fromStart ? 0 : 0, run: null, paused: false, box };
+  const st = tourState = { i: Math.min(Math.max(0, from), TOUR.length - 1), run: null, paused: !voice, box };
+  saveGuide({ on: true });
   const say = async (line) => {
     const run = st.run = { stop: false, wake: null };
     const plan = await voicePlan();
@@ -3606,20 +3610,21 @@ function tour({ fromStart = true } = {}) {
       Object.assign(spot.style, { top: `${r.top - pad}px`, left: `${r.left - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` });
       spot.classList.add('on'); box.classList.toggle('card-top', r.top > innerHeight / 2);
     } else { spot.classList.remove('on'); box.classList.remove('card-top'); }
-    if (st.paused) return;
-    await say(step.text);
-    if (tourState === st && st.i === i && !st.paused && !st.run?.stop) setTimeout(() => { if (tourState === st && st.i === i && !st.paused) show(i + 1); }, 900);
+    saveGuide({ step: i });
+    // Tap to advance: the words stay on screen and match what is said; nothing moves on by itself.
+    if (!st.paused) await say(step.text);
   }
-  function finish() { endTour(); store.set(TOUR_KEY, 'done'); showStance(); }
+  function finish() { endTour(); store.set(TOUR_KEY, 'done'); saveGuide({ on: false, step: 0 }); showStance(); }
   back.addEventListener('click', () => show(Math.max(0, st.i - 1)));
-  next.addEventListener('click', () => { st.paused = false; play.textContent = 'Pause'; show(st.i + 1); });
+  next.addEventListener('click', () => show(st.i + 1));
   play.addEventListener('click', () => {
-    st.paused = !st.paused; play.textContent = st.paused ? 'Play' : 'Pause';
+    st.paused = !st.paused; play.textContent = st.paused ? 'Voice on' : 'Mute voice'; play.setAttribute('aria-pressed', String(st.paused));
+    saveGuide({ voice: !st.paused });
     if (st.paused) silence(); else show(st.i);
   });
-  skip.addEventListener('click', () => { endTour(); store.set(TOUR_KEY, 'done'); });
+  skip.addEventListener('click', () => { endTour(); store.set(TOUR_KEY, 'done'); saveGuide({ on: false }); });
   st.silence = silence;
-  show(0);
+  show(st.i);
 }
 function endTour() {
   if (tourState) { tourState.silence?.(); tourState.box.remove(); tourState = null; }
@@ -4044,9 +4049,24 @@ function showTrainer() {
     // The greeting and the day's message together, straight away; the questions come after a little while.
     const [o, next] = await Promise.all([api(`/api/lure?date=${today()}&peek=1`), api(`/api/trainer/next?date=${today()}`)]);
     store.set(GREETED_KEY, today());
-    if (!next.story) return trainerWelcome(o);
-    trainerStoryView(next.story, { greet: o });
+    if (o.heavy) return heavyCheckIn(o);
+    if (!next.story) trainerWelcome(o); else trainerStoryView(next.story, { greet: o });
+    offerTour(o);
   });
+}
+// After hard news: a quiet check-in, no challenge. They steer: talk about it, just look, a story, or say they are better.
+function heavyCheckIn(o) {
+  if (o.welcome) setWallpaper(o.welcome, 1, { plain: true });
+  pageBg = o.welcome ?? pageBg;
+  const ask = o.heavy.check || o.opener || 'How are you doing today?';
+  render(h('div', { class: 'trainer-welcome heavy' },
+    h('p', { class: 'opener' }, ask),
+    h('div', { class: 'trainer-words' },
+      h('button', { type: 'button', class: 'trainer-word', onclick: () => showTalk({ seed: '', draft: true }) }, 'Talk about it'),
+      h('button', { type: 'button', class: 'trainer-word', onclick: () => gaze(o.welcome ?? wallpaper.querySelector('img')?.getAttribute('src')) }, 'Just look'),
+      h('button', { type: 'button', class: 'trainer-word', onclick: () => trainerNext({}) }, 'A story today')),
+    h('p', { class: 'muted small', style: 'margin-top:18px' },
+      h('button', { type: 'button', class: 'link', style: 'padding:0', onclick: async () => { await api('/api/heavy/clear', { method: 'POST', body: {} }).catch(() => {}); showTrainer(); } }, 'I\'m doing better, back to the usual'))));
 }
 function trainerWelcome(o) {
   const first = (o.name ?? '').split(' ')[0];
@@ -4347,7 +4367,9 @@ function trainerStoryView(s, { greet = null, img = null, task = null } = {}) {
       !task && word('Something new', act({ go: 'more' })))); // a long story read aloud: the questions come anyway in the end
   render(h('article', { class: 'trainer-story' },
     backArrow(),
-    greet && h('p', { class: 'trainer-greet' }, (greet.visits ?? 1) <= 1 ? (first ? `Welcome, ${first}.` : 'Welcome.') : (first ? `Welcome back, ${first}.` : 'Welcome back.')),
+    greet && (greet.tempo === 'returning' && greet.opener
+      ? h('p', { class: 'trainer-greet' }, greet.opener)
+      : h('p', { class: 'trainer-greet' }, (greet.visits ?? 1) <= 1 ? (first ? `Welcome, ${first}.` : 'Welcome.') : (first ? `Welcome back, ${first}.` : 'Welcome back.'))),
     h('div', { class: 'eyebrow' }, [TYPE_LABEL[s.type], s.thinker, year(s.year), s.room_name].filter(Boolean).join(' · ')),
     h('h1', {}, s.title),
     h('div', { class: 'trainer-voice' }, listenBtn, czBtn, always),
@@ -4891,17 +4913,34 @@ async function joinFromLink(code) {
     h('p', { class: 'muted small' }, 'Continuum is a daily practice of human wisdom. Joining gives you your own copy, kept on this phone: keep this page as a bookmark to come back.'));
 }
 
-// The first time: a small invitation (a tap is needed before a page may speak), then the tour.
-function offerTour() {
-  if (store.get(TOUR_KEY) || params.get('day')) return;
+// The first time: a small invitation (a tap is needed before a page may speak), then the guide. An unfinished guide
+// is offered again where it stopped. It waits on a heavy day, and once skipped it stays off until turned on in You.
+async function offerTour(o = null) {
+  if (params.get('day') || o?.heavy || document.querySelector('.tour')) return;
+  const g = await api('/api/guide').catch(() => null);
+  if (!g?.on) return;
+  const resume = g.step > 0;
+  if (!resume && (store.get(TOUR_KEY) || (o && (o.visits ?? 1) > 1))) return; // long-time users are not interrupted
+  const off = () => { box.remove(); store.set(TOUR_KEY, 'done'); saveGuide({ on: false }); };
   const box = h('div', { class: 'tour', role: 'dialog', 'aria-label': 'Welcome' },
     h('div', { class: 'tour-card' },
-      h('h2', { style: 'margin:0 0 .4em' }, 'Welcome to Continuum'),
-      h('p', { class: 'tour-text' }, 'A two-minute spoken tour shows you around. Turn your sound on.'),
+      h('h2', { style: 'margin:0 0 .4em' }, resume ? 'Pick up the guide?' : 'Welcome to Continuum'),
+      h('p', { class: 'tour-text' }, resume ? 'You were part way through the short spoken guide. Carry on where you stopped?' : 'A short spoken guide shows you what this is for and how it works. Turn your sound on, and tap Next when you are ready for the next part.'),
       h('div', { class: 'row tour-buttons' },
-        h('button', { type: 'button', class: 'link', onclick: () => { box.remove(); store.set(TOUR_KEY, 'done'); } }, 'Not now'),
-        h('button', { type: 'button', class: 'btn', onclick: () => { box.remove(); tour(); } }, 'Start the tour'))));
+        h('button', { type: 'button', class: 'link', onclick: off }, 'Skip guide'),
+        h('button', { type: 'button', class: 'btn', onclick: () => { box.remove(); tour({ from: g.step, voice: g.voice }); } }, resume ? 'Carry on' : 'Start the guide'))));
   document.body.append(box);
+}
+// In You: the guide's switch, and a way to hear it again from the start.
+function guideSetting() {
+  const box = h('section', { class: 'diary-block' });
+  const draw = (g) => box.replaceChildren(h('h2', {}, 'The welcome guide'),
+    h('p', { class: 'muted small' }, g.on ? 'On. A short spoken guide to what Continuum is for and how it works.' : 'Off. A short spoken guide to what Continuum is for and how it works.'),
+    h('div', { class: 'row', style: 'justify-content:flex-start;gap:8px' },
+      h('button', { type: 'button', class: 'btn ghost', onclick: () => { saveGuide({ on: true, step: 0 }); tour({ voice: g.voice }); } }, 'Play it again'),
+      h('button', { type: 'button', class: 'link', onclick: async () => draw((await saveGuide({ on: !g.on })) ?? { ...g, on: !g.on }) }, g.on ? 'Turn off' : 'Turn on')));
+  api('/api/guide').then(draw).catch(() => box.remove());
+  return box;
 }
 
 intro();
