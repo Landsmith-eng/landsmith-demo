@@ -34,6 +34,20 @@ People: **Jon** (owner; tests on a Motorola Android phone), testers **John**, **
 
 ---
 
+## 2026-12-09
+
+**Major** (on test branch `claude/continuum-change-order` only; not merged, not deployed)
+- **Reading the weight of what someone shares.** A quick reader plus Claude's reading, folded into the existing safety check (no extra call), sorts a message into light, medium or heavy, and names the kind (a death, a pet, illness, an accident, a job, a breakup, a betrayal, a crisis). Heavy news gets the slower reply: presence first, one real question, no thinkers, links, challenge or stock lines ("death can be hard to cope with"). Challenges, dares and look-backs park for 7 days; the next visit checks in first ("Hi John. I've been thinking about you and your mom. How are you doing today?"). They can steer with "I'm doing better". Only the level and kind are kept, never the words.
+- **Pacing.** The bite acknowledgement is now a quiet nod that ties their line to the thinker, with no praise. Back after a gap: a warm welcome with no guilt and one small step, plus a callback to a favourite thinker. Nudges: one fortune-cookie line, then one callback, then quiet; none during a heavy stretch.
+- **Forgiving streaks.** "N weeks running" in place of days in a row. Freezes cover an empty week (2 to start, +1 every 4 weeks, at most 3); a heavy week holds by itself.
+- **Welcome guide.** The existing spoken tour becomes the guide: tap Next to advance (no auto-advance), Back, Skip guide (stays off), Mute voice, resumes where it stopped, waits on a heavy day. New steps say who it's for and how to answer. You has its switch and Play it again.
+
+**Decisions and conversations**
+- Jack (by voice): build the change order as a test. It is on a side branch; Render's deploy branch was not touched.
+
+**To confirm**
+- Park days (7), the gap that counts as returning (5 days), the active-week rule (1 visit), freeze numbers, the crisis wording, the guide's steps and voice (it uses the existing reading voice), and whether nudges stay push-only. The screens have not been tried on a phone yet.
+
 ## 2026-11-25
 
 **Major**
