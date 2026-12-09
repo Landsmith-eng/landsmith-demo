@@ -12,6 +12,9 @@ import { practiceSteps, SIZES, SIZE_ORDER, ARRIVE } from './content/practice_ste
 import { MAX_TEXT as TTS_MAX } from './tts.js';
 import { stances, BASIS } from './content/stances.js';
 import { createLure, readReaction, ackFor } from './lure.js';
+import { readWeight, fromRisk, heavier, heavyGuide, heavyStretchGuide, heavyLine, checkInLine, hasStockLine, heavyActive } from './weight.js';
+import { tempoOf, welcomeBack, favoriteThinker } from './pacing.js';
+import { weeklyStreak } from './streaks.js';
 import { createSources } from './sources.js';
 const { BOOKS } = await import('./content/books.js').catch(() => ({ BOOKS: {} }));
 import { PATHS, ANCHORS, WHY_IDEAS, THESIS, PRACTICE_ORDER, planFor, pathById } from './content/paths.js';
@@ -371,9 +374,64 @@ export function createApp(db, { adminKey, tts = null, talk = null, talkDailyLimi
     const days = aq.writtenDays.all(uid).map((r) => r.local_date);
     let streak = 0;
     for (let d = writtenToday ? date : shiftDay(date, -1); days.includes(d); d = shiftDay(d, -1)) streak++;
-    return { day: days.length + (writtenToday ? 0 : 1), met: aq.metCount.get({ uid }).n, streak };
+    // Change order: the forgiving streak, in weeks with any visit, with freezes, held through a heavy stretch; and not
+    // mentioned at all while they are in one (quiet).
+    const visited = db.prepare('SELECT DISTINCT local_date FROM events WHERE user_id = ?').all(uid).map((r) => r.local_date);
+    const weekly = weeklyStreak([...visited, date], date, { heavyDays: wq.heavyDays.all(uid).map((r) => r.local_date) });
+    return { day: days.length + (writtenToday ? 0 : 1), met: aq.metCount.get({ uid }).n, streak, weeks: weekly.weeks, freezes: weekly.freezes, quiet: Boolean(heavyOf(uid, date)) };
   }
   const shiftDay = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+  // ── Change order, feature 1: the weight of what they said (weight.js) ──
+  // Heavy mode lives on the user: since when, and what about. While it lasts (PARK_DAYS) the day's challenge parks, the
+  // opening screen checks in first, nudges go quiet and the streak is not mentioned.
+  const wq = {
+    add: db.prepare('INSERT INTO weights (user_id, local_date, level, kind, source) VALUES (?, ?, ?, ?, ?)'),
+    user: db.prepare('SELECT heavy_since, heavy_kind, heavy_subject FROM users WHERE id = ?'),
+    setHeavy: db.prepare('UPDATE users SET heavy_since = ?, heavy_kind = ?, heavy_subject = ? WHERE id = ?'),
+    clear: db.prepare('UPDATE users SET heavy_since = NULL, heavy_kind = NULL, heavy_subject = NULL WHERE id = ?'),
+    heavyDays: db.prepare("SELECT DISTINCT local_date FROM weights WHERE user_id = ? AND level = 'heavy'"),
+  };
+  function heavyOf(uid, date) {
+    const u = wq.user.get(uid);
+    return heavyActive(u, date, shiftDay) ? { since: u.heavy_since, kind: u.heavy_kind ?? 'other', subject: u.heavy_subject ?? '' } : null;
+  }
+  function markWeight(uid, date, w, source) {
+    if (!w) return;
+    wq.add.run(uid, date, w.level, w.kind ?? 'none', source);
+    if (w.level === 'heavy') wq.setHeavy.run(date, w.kind ?? 'other', w.subject ?? '', uid);
+  }
+  // Before a reply is written: the quick reading, and Claude's when the quick one is unsure (at most a few seconds;
+  // if it does not answer in time, the quick reading stands and Claude's is still kept when it comes).
+  // risk: the safety check's promise for this message (it carries Claude's reading of the weight), or null.
+  async function weigh(uid, date, text, source, risk = null, { wait = 4000 } = {}) {
+    const quick = readWeight(text);
+    if (!risk || quick.level === 'heavy') { markWeight(uid, date, quick, source); return quick; }
+    const settle = Promise.resolve(risk).then((r) => { const final = heavier(quick, fromRisk(r)); markWeight(uid, date, final, source); return final; });
+    if (quick.level === 'light') return quick; // sure enough: answer now; Claude's reading still lands in the background
+    return Promise.race([settle, new Promise((r) => setTimeout(() => r(quick), wait))]);
+  }
+  app.post('/api/heavy/clear', auth, (req, res) => { wq.clear.run(req.user.id); res.json({ ok: true }); });
+
+  // The welcome guide: on for a new user; remembers the step; Skip turns it off and it stays off until they turn it on in You.
+  const guq = {
+    get: db.prepare('SELECT guide, guide_step, guide_voice FROM users WHERE id = ?'),
+    set: db.prepare('UPDATE users SET guide = ?, guide_step = ?, guide_voice = ? WHERE id = ?'),
+  };
+  const guideOf = (uid) => {
+    const r = guq.get.get(uid) || {};
+    return { on: r.guide !== 'off', step: r.guide_step ?? 0, voice: r.guide_voice !== 'off' };
+  };
+  app.get('/api/guide', auth, (req, res) => res.json(guideOf(req.user.id)));
+  app.post('/api/guide', auth, (req, res) => {
+    const b = req.body || {}, g = guideOf(req.user.id);
+    if (b.step !== undefined && !(Number.isInteger(b.step) && b.step >= 0 && b.step < 50)) return res.status(400).json({ error: 'step' });
+    if (typeof b.on === 'boolean') g.on = b.on;
+    if (typeof b.voice === 'boolean') g.voice = b.voice;
+    if (b.step !== undefined) g.step = b.step;
+    guq.set.run(g.on ? 'on' : 'off', g.step, g.voice ? 'on' : 'off', req.user.id);
+    res.json(g);
+  });
 
   app.get('/api/today', auth, (req, res) => res.json(todayData(req, localDate(req.query.date))));
   function todayData(req, date) {
@@ -394,6 +452,9 @@ export function createApp(db, { adminKey, tts = null, talk = null, talkDailyLimi
       // The synopsis and the source come first, so the question is never about something the user cannot see.
       node = n ? { ...card(n), plain_face: n.plain_face, source_citation: n.source_citation ?? null, source_url: n.source_url ?? null, analysis_url: n.analysis_url ?? null, backdrop: (n.image ? JSON.parse(n.image).src : null) ?? roomBgOn(n.room, date), why: q.pickFor.get(uid, date)?.why ?? null } : null;
     }
+    // Change order (pacing): days since the last visit before today, read before this one is counted.
+    const last = db.prepare('SELECT MAX(local_date) AS d FROM events WHERE user_id = ? AND local_date < ?').get(uid, date)?.d ?? null;
+    const gap = last ? Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${last}T00:00:00Z`)) / 86400000) : null;
     q.insertEvent.run(uid, 'open', node?.id ?? null, date);
     const due = kq.due.get(uid, shiftDay(date, -CHECKIN_DAYS));
     const checkin = due ? { id: due.id, title: due.title, question: lastQuestion(due) } : null;
@@ -405,7 +466,9 @@ export function createApp(db, { adminKey, tts = null, talk = null, talkDailyLimi
     }
     // Days they have opened Continuum (counting today): the first few times it asks what brought them.
     const visits = q.visitDays.get(uid).n;
-    return { name: req.user.name, state, done, total, node, journey: journey(uid, date, Boolean(written)), checkin, session, visits };
+    const heavy = heavyOf(uid, date);
+    return { name: req.user.name, state, done, total, node, journey: journey(uid, date, Boolean(written)), checkin, session, visits,
+      gap, tempo: tempoOf({ gap, visits, heavy: Boolean(heavy) }), heavy: heavy && { since: heavy.since, kind: heavy.kind, subject: heavy.subject, check: checkInLine(heavy, (req.user.name ?? '').split(' ')[0]) } };
   }
 
   // The opening screen: one line in the water. Today's idea as a friend would put it, what the user said back (and
@@ -418,16 +481,19 @@ export function createApp(db, { adminKey, tts = null, talk = null, talkDailyLimi
     const l = lure.today(uid, date);
     const first = (req.user.name ?? '').split(' ')[0];
     const nudge = lure.unseenNudge(uid); lure.seeNudges(uid);
-    // Now and then, a thread from an earlier conversation comes back, so what was learned is not lost.
-    const revisit = t.state === 'write' && !nudge ? revisitFor(uid, date) : null;
-    lure.maybeSynthesize(uid, date); // in the background: ready for next time if it is due
-    res.json({ ...t, opener: t.state === 'write' ? (nudge?.text ?? lure.opener(uid, date, first)) : null,
+    // Change order: in a heavy stretch the challenge parks and the screen checks in first (no nudge, dare, look back or
+    // thread to pick up). Back after a gap: a warm welcome, one small step, and a callback when there is one.
+    const heavy = t.heavy;
+    const revisit = t.state === 'write' && !nudge && !heavy ? revisitFor(uid, date) : null;
+    if (!heavy) lure.maybeSynthesize(uid, date); // in the background: ready for next time if it is due
+    const welcome = t.tempo === 'returning' ? welcomeBack({ first, thinker: favoriteThinker(db, uid), seed: hash(`${uid}|${date}|back`) }) : null;
+    res.json({ ...t, parked: Boolean(heavy), opener: heavy ? heavy.check : t.state === 'write' ? (welcome ?? nudge?.text ?? lure.opener(uid, date, first)) : welcome,
       reaction: t.state === 'done_today' && l?.reaction ? { text: l.reaction, ack: l.ack ?? '' } : null,
       // The trainer's welcome: a painting not seen lately, a different one most times the app is opened.
       welcome: req.query.peek ? (() => { const seen = new Set(tnq.recent.all(uid).map((r) => r.img).filter(Boolean).slice(0, 15)); const f = PAINTINGS.filter((p) => !seen.has(p)); return f[Math.floor(Math.random() * f.length)] ?? PAINTINGS[0] ?? null; })() : undefined,
-      dare: req.query.peek ? (() => { const d = tnq.openDare.get(uid, date, shiftDay(date, -3)); return d ? { id: d.id, text: d.text, date: d.local_date, practice: q.node.get(d.practice)?.title } : null; })() : undefined,
+      dare: req.query.peek && !heavy ? (() => { const d = tnq.openDare.get(uid, date, shiftDay(date, -3)); return d ? { id: d.id, text: d.text, date: d.local_date, practice: q.node.get(d.practice)?.title } : null; })() : undefined,
       revisit, path: (() => { const p = pathToday(uid, date); return p && { name: p.name, day: p.day, days: p.days, morning: p.done.morning, evening: p.done.evening }; })(),
-      synthesis: lure.unseenSynthesis(uid), nudges: { offered: lure.subscribed(uid) ? 'on' : null, answered: q.writtenCount.get(uid).n } });
+      synthesis: heavy ? null : lure.unseenSynthesis(uid), nudges: { offered: lure.subscribed(uid) ? 'on' : null, answered: q.writtenCount.get(uid).n } });
   });
   // A thread to pick up from a conversation three to forty-five days old, at most every four days, each thread once.
   const rvq = {
@@ -827,15 +893,22 @@ export function createApp(db, { adminKey, tts = null, talk = null, talkDailyLimi
   });
   // A reply written for their answer (null without Claude, or if it fails: the short line stands in). save: keep the
   // themes noticed with the answer.
-  async function answerReply({ uid, date, n, kind = 'question', asked = '', text, source, refId = null, save = true, depth = null }) {
+  async function answerReply({ uid, date, n, kind = 'question', asked = '', text, source, refId = null, save = true, depth = null, weight = null, risk: given = null }) {
     if (!talk) return null;
+    // Change order: a heavy answer gets presence, not a lesson; in a heavy stretch, no cheerleading.
+    const heavy = weight?.level === 'heavy' ? weight : null;
+    const stretch = heavy ? null : heavyOf(uid, date);
+    const guide = heavy ? heavyGuide(heavy) : stretch ? heavyStretchGuide(stretch) : '';
     const candidates = relatedTo(uid, date, n, text, asked);
     const practices = PRACTICE_ORDER.map((id) => q.node.get(id)).filter(Boolean);
     let out = null;
-    const risk = riskCheck(talk, { text }).catch(() => null);
-    try { out = await replyToAnswer(talk, { node: n, kind, asked, answer: text, depth: depth ?? tq.userDepth.get(uid)?.depth ?? 1, candidates, practices, profile: profileText(uid) }); }
+    const risk = given ?? riskCheck(talk, { text }).catch(() => null);
+    try { out = await replyToAnswer(talk, { node: n, kind, asked, answer: text, depth: depth ?? tq.userDepth.get(uid)?.depth ?? 1, candidates, practices, profile: profileText(uid), guide }); }
     catch (e) { console.warn(`Answer reply: Claude failed (${e.status ?? ''} ${e.allowance ? 'allowance' : e.name ?? 'error'})`); return null; }
     if (!out?.reply) return null;
+    // Never a stock line; and a heavy reply carries no links, next step or themes.
+    if (hasStockLine(out.reply) && (heavy || stretch)) out.reply = heavyLine(heavy ?? stretch);
+    if (heavy) { out.links = []; out.next = { kind: 'none', id: '', label: '' }; out.themes = []; }
     const flagged = await risk; const unsafe = flaggedRisk(flagged);
     if (save && !unsafe) { if (out.themes.length) atq.add.run(uid, n.id, source, refId, JSON.stringify(out.themes), date); notePeople(uid, text); }
     const title = (id) => q.node.get(id)?.title ?? '';
@@ -1097,9 +1170,11 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
     dq.saveNote.run(uid, n.id, `${had ? `${had}\n\n` : ''}${q2 ? `${q2} ` : ''}${text}`.slice(0, MAX_BODY), date);
     tnq.log.run(uid, n.id, 'respond', null, date);
     noteFrom(uid, date, text, `Their response to "${n.title}"${q2 ? ` (asked: ${q2})` : ''}.`, 'note');
-    const reply = await answerReply({ uid, date, n, asked: q2, text, source: 'respond' });
+    const risk = talk ? riskCheck(talk, { text }).catch(() => null) : null;
+    const weight = await weigh(uid, date, text, 'answer', risk);
+    const reply = await answerReply({ uid, date, n, asked: q2, text, source: 'respond', weight, risk });
     const r = readReaction(text);
-    res.json({ ack: reply ? '' : ackFor(r.strength, hash(`${uid}|${n.id}|${date}|ack`)), reply });
+    res.json({ ack: reply ? '' : weight.level === 'heavy' ? heavyLine(weight) : ackFor(r.strength, hash(`${uid}|${n.id}|${date}|ack`), n), reply });
   });
   // The reply alone, for an answer already kept elsewhere (the day's idea, answered through its own route).
   app.post('/api/trainer/reply', auth, async (req, res) => {
@@ -1107,8 +1182,11 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     if (!n || !text || text.length > MAX_BODY) return res.status(400).json({ error: 'bad' });
     const q2 = typeof req.body?.question === 'string' ? req.body.question.slice(0, 200) : '';
-    const reply = await answerReply({ uid, date, n, asked: q2, text, source: 'today' });
-    res.json({ reply, ack: reply ? '' : ackFor(readReaction(text).strength, hash(`${uid}|${n.id}|${date}|ack`)) });
+    // The answer itself was weighed when it was kept (/api/respond); read it again here without keeping it twice.
+    const today = heavyOf(uid, date);
+    const weight = today?.since === date ? { level: 'heavy', kind: today.kind, subject: today.subject } : readWeight(text);
+    const reply = await answerReply({ uid, date, n, asked: q2, text, source: 'today', weight });
+    res.json({ reply, ack: reply ? '' : weight.level === 'heavy' ? heavyLine(weight) : ackFor(readReaction(text).strength, hash(`${uid}|${n.id}|${date}|ack`), n) });
   });
   // For trying the replies out: before (the short line it used to give) and after, for an answer to a passage's
   // question, nothing kept. depth: 1 to 3 (else theirs).
@@ -1156,7 +1234,7 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
   });
   app.delete('/api/push', auth, (req, res) => { lure.unsubscribe(req.user.id, req.body?.endpoint); res.json({ on: lure.subscribed(req.user.id) }); });
 
-  app.post('/api/respond', auth, (req, res) => {
+  app.post('/api/respond', auth, async (req, res) => {
     const { node_id: nodeId, body } = req.body ?? {};
     const date = localDate(req.body?.date);
     const uid = req.user.id;
@@ -1170,8 +1248,10 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
     q.insertEvent.run(uid, 'respond', nodeId, date);
     const answered = q.node.get(nodeId);
     noteFrom(uid, date, text, `Their answer to "${answered.prompt}" (on "${answered.title}"), written before reading it.`, 'answer');
-    const { ack } = lure.reacted(uid, date, nodeId, text);
-    res.json({ node: fullNode(answered, uid, date), ack });
+    // Only an answer the quick reader is unsure of is sent to Claude to be read (the day's answer has no reply of its own).
+    const weight = await weigh(uid, date, text, 'respond', talk && readWeight(text).level === 'medium' ? riskCheck(talk, { text }).catch(() => null) : null);
+    const { ack } = lure.reacted(uid, date, nodeId, text, weight.level === 'heavy' ? heavyLine(weight) : null);
+    res.json({ node: fullNode(answered, uid, date), ack, ...(weight.level === 'heavy' ? { heavy: true } : {}) });
   });
 
   // The rabbit hole: any node opens fully, with no bottom enforced. The one exception is today's
@@ -1710,7 +1790,7 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
   // Stable per user and day, so the suggestion doesn't flicker on every visit.
   const hash = (str) => { let x = 2166136261; for (const ch of str) x = Math.imul(x ^ ch.charCodeAt(0), 16777619); return x >>> 0; };
   // The line in the water: the course each day's idea is fished from, the trail, the looking back, and the nudges.
-  const lure = createLure(db, { talk, hash, roomName, themesOf, profileOf: (uid) => profileText(uid), log: (m) => console.warn(m) });
+  const lure = createLure(db, { talk, hash, roomName, themesOf, profileOf: (uid) => profileText(uid), quietFor: (uid, date) => Boolean(heavyOf(uid, date)), log: (m) => console.warn(m) });
   app.nudgeTick = (now) => lure.nudgeTick(now);
 
   app.get('/api/compass', auth, (req, res) => {
@@ -2461,6 +2541,16 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
     const vias = JSON.parse(t.vias ?? '[]'); vias.push(req.body?.via === 'voice' ? 'voice' : 'typed');
     messages.push({ role: 'user', content: text });
     if (mode) messages.push({ role: 'system', content: MODES[mode] });
+    // Change order: read the weight before writing the reply. Heavy: the slower, gentler way, for this turn. In a heavy
+    // stretch: still no cheerleading.
+    // Alongside the reply, a quiet check for signs of danger to themselves or others: help goes on screen. Nothing is
+    // stored, logged or sent anywhere else. It also carries Claude's reading of the message's weight.
+    const lastReply = transcript(messages.slice(0, -1)).filter((x) => x.who === 'map').at(-1)?.text ?? '';
+    const risk = riskCheck(talk, { text, before: lastReply }).catch(() => null);
+    const weight = await weigh(uid, date, text, 'talk', risk);
+    const stretch = weight.level === 'heavy' ? null : heavyOf(uid, date);
+    if (weight.level === 'heavy') messages.push({ role: 'system', content: heavyGuide(weight) });
+    else if (stretch) messages.push({ role: 'system', content: heavyStretchGuide(stretch) });
     q.insertEvent.run(uid, 'talk', null, date);
     res.set({ 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     const send = (o) => res.write(`${JSON.stringify(o)}\n`);
@@ -2479,10 +2569,6 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
         system = systemBlocks({ catalogue: talkCatalogue(states), diary: talkDiary(uid, states), today: date, views: viewsText(uid), experience: experienceOf(uid).text, cases: casesText(uid), checks: surveysText(uid, date), session, themes: themesText(uid) });
         if (fkey) { frozenSystem.set(fkey, system); if (frozenSystem.size > 300) frozenSystem.delete(frozenSystem.keys().next().value); }
       }
-      // Alongside the reply, a quiet check for signs of danger to themselves or others: help goes on screen. Nothing is
-      // stored, logged or sent anywhere else.
-      const lastReply = transcript(messages.slice(0, -1)).filter((x) => x.who === 'map').at(-1)?.text ?? '';
-      const risk = riskCheck(talk, { text, before: lastReply }).catch(() => null);
       const found = await answer(talk, { system, messages, onText: (d) => { reply += d; send({ t: 'text', d }); }, readIdea: (id) => talkIdea(uid, date, states, id) });
       // Every page a reply cites is checked (quickly, and remembered for fifteen minutes) before it is shown: a page that
       // does not answer is left out, never shown as a dead link.
@@ -2500,9 +2586,11 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
         notePeople(uid, text);
       }
       if (r && r.risk !== 'none') send({ t: 'safety', risk: r.risk, imminent: Boolean(r.imminent) });
+      // A stock line that slipped through a heavy reply is logged (the kind only), to tighten the guide.
+      if (weight.level === 'heavy' && hasStockLine(reply)) console.warn(`Talk: a stock line slipped into a heavy reply (${weight.kind})`);
       // Near the end of this month's allowance (governor on): a quiet heads-up under the reply.
       const al = govMode() === 'on' ? allowance(uid) : null;
-      send({ t: 'done', refs: talkRefs(states, referencedIds(reply)), sources, offer: keep && depth < 3 && reply.includes('[[go_deeper]]') ? depth + 1 : null, ...(al?.near ? { allowance: { ...al, used: undefined } } : {}) });
+      send({ t: 'done', refs: talkRefs(states, referencedIds(reply)), sources, offer: keep && depth < 3 && weight.level !== 'heavy' && reply.includes('[[go_deeper]]') ? depth + 1 : null, weight: weight.level, ...(al?.near ? { allowance: { ...al, used: undefined } } : {}) });
     } catch (e) {
       console.warn(`Talk: the request to Claude failed: ${e.status ?? ''} ${e.message}`);
       send({ t: 'error', error: claudeTrouble(e), ...(e?.allowance ? { allowance: { ...e.allowance, used: undefined } } : {}) });
