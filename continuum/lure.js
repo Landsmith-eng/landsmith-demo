@@ -10,6 +10,9 @@
 // back over (a synthesis): the thread through where they went, or an honest dead end. And a nudge, like a text from a
 // friend, goes out a couple of times a week at most, quoting their own words, and backs off when they go quiet.
 
+import { GUILT, fortuneCookie, callbackLine, favoriteThinker, MAX_UNANSWERED } from './pacing.js';
+import { hasStockLine } from './weight.js';
+
 export const SWITCH_AFTER = 3;
 export const ENGINE_MOVES = new Set(['start', 'stay', 'follow', 'adjacent', 'galaxy', 'topic']);
 const CHANGES = new Set(['start', 'adjacent', 'galaxy', 'topic']);
@@ -27,16 +30,27 @@ export function readReaction(text) {
 }
 
 // ── What the app says back ── short, varied, and often nothing at all (the nod).
+// Change order: no clapping. A bite gets the quiet nod: a line that names the idea and the thinker it touches, never
+// praise with nothing attached ("Solid thinking.", "That's sharp." are gone). Without a thinker, plain words that keep
+// the thought without grading it.
+const NODS = [
+  (t) => `That's close to what ${t} was after.`,
+  (t) => `${t} would recognize that.`,
+  (t) => `Funny, ${t} landed somewhere near there too.`,
+  (t) => `That's ${t}'s question, in your own words.`,
+];
 const ACKS = {
-  bite: ['Solid thinking.', 'I like where you\'re going with this.', 'That\'s a good one to sit with.', 'Yes. Hold onto that.', 'That\'s sharp.', 'Good. That\'s worth keeping.', 'Now that\'s a thought.', 'You\'re onto something there.'],
+  bite: ['Hold onto that.', 'That one\'s worth sitting with.', 'Keep that one close.', 'Say more about that sometime.', 'Mm. Noted, and kept.'],
   nibble: ['Fair.', 'Noted.', 'Fair enough.', 'Mm. Okay.', 'Got it.', 'Thanks for that.'],
   miss: ['Fair enough. Not every one lands.', 'Noted. On to something else.'],
 };
 const SILENCE = { bite: 0.25, nibble: 0.4, miss: 0.6 };
-export function ackFor(strength, seed) {
-  const list = ACKS[strength] ?? ACKS.nibble;
+export function ackFor(strength, seed, node = null) {
   if ((seed % 100) / 100 < (SILENCE[strength] ?? 0.4)) return '';
-  return list[(Math.floor(seed / 100) + seed) % list.length];
+  const pick = Math.floor(seed / 100) + seed;
+  if (strength === 'bite' && node?.thinker) return NODS[pick % NODS.length](node.thinker);
+  const list = ACKS[strength] ?? ACKS.nibble;
+  return list[pick % list.length];
 }
 
 // ── Nudges back off on silence: about every two and a half days, doubling with each one unanswered, at most a month.
@@ -51,7 +65,7 @@ const ask = (talk, { system, content, schema = null, effort = 'low', max = 2000 
   output_config: schema ? { effort, format: { type: 'json_schema', schema } } : { effort }, system, messages: [{ role: 'user', content }],
 });
 
-export function createLure(db, { talk = null, hash, roomName, themesOf, profileOf = () => '', log = () => {} }) {
+export function createLure(db, { talk = null, hash, roomName, themesOf, profileOf = () => '', quietFor = () => false, log = () => {} }) {
   const lq = {
     all: db.prepare('SELECT l.*, n.title, n.thinker FROM lures l JOIN nodes n ON n.id = l.node_id WHERE l.user_id = ? AND l.local_date <= ? ORDER BY l.local_date'),
     get: db.prepare('SELECT l.*, n.title, n.thinker FROM lures l JOIN nodes n ON n.id = l.node_id WHERE l.user_id = ? AND l.local_date = ?'),
@@ -171,10 +185,11 @@ export function createLure(db, { talk = null, hash, roomName, themesOf, profileO
   const shown = (uid, date) => lq.shown.run(uid, date);
 
   // A reaction: judged at once (a quick reading), answered lightly, and judged again by Claude in the background.
-  function reacted(uid, date, nodeId, text) {
+  // instead: the line to say back in place of the usual one (a heavy answer gets presence, not a nod).
+  function reacted(uid, date, nodeId, text, instead = null) {
     if (!lq.get.get(uid, date)) record(uid, date, nodeId, 'other');
     const r = readReaction(text);
-    const ack = ackFor(r.strength, hash(`${uid}|${date}|ack`));
+    const ack = instead ?? ackFor(r.strength, hash(`${uid}|${date}|ack`), lq.node.get(nodeId));
     lq.react.run(String(text).slice(0, 5000), r.strength, r.sentiment, r.words, ack, uid, date, nodeId);
     if (talk) {
       judge(uid, date, nodeId, text).catch((e) => log(`lure judge: ${e.message}`)).finally(() => maybeSynthesize(uid, date));
@@ -308,11 +323,15 @@ export function createLure(db, { talk = null, hash, roomName, themesOf, profileO
 
   // Whether a user is due a nudge now: not if they were here in the last day and a half; otherwise about every two and a
   // half days, doubling with each nudge left unanswered; only in their daytime.
+  // Change order (pacing): never during a heavy stretch (no fishing), and never more than two unanswered in a row: a light
+  // line, then a personal callback, then quiet until they come back.
   function nudgeDue(uid, now, tz) {
     const opened = msOf(lq.lastOpen.get(uid)?.at);
     if (!opened || now - opened < 36 * 3600_000) return false;
+    if (quietFor(uid, sqlTime(now).slice(0, 10))) return false;
     const last = lq.lastNudge.get(uid);
     const unanswered = lq.unanswered.get(uid, sqlTime(opened)).n;
+    if (unanswered >= MAX_UNANSWERED) return false;
     const from = Math.max(opened, msOf(last?.sent_at));
     const jitter = (hash(`${uid}|${last?.id ?? 0}`) % 600) * 60_000; // with the - 5h below: within five hours either side, not clockwork
     if (now - from < nudgeGapHours(unanswered) * 3600_000 - 5 * 3600_000 + jitter) return false;
@@ -321,6 +340,10 @@ export function createLure(db, { talk = null, hash, roomName, themesOf, profileO
   }
   const NUDGE_SCHEMA = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false };
   async function nudgeText(uid, now) {
+    // The first nudge after they go quiet is a fortune cookie: a light thought, not a pitch. The next is the callback.
+    const opened = msOf(lq.lastOpen.get(uid)?.at);
+    const unanswered = opened ? lq.unanswered.get(uid, sqlTime(opened)).n : 0;
+    if (unanswered === 0) return fortuneCookie(hash(`${uid}|${sqlTime(now).slice(0, 10)}|cookie`));
     const entries = lq.entries.all(uid);
     const older = entries.filter((e) => msOf(`${e.local_date} 12:00:00`) < now - 3 * 86400_000);
     if (talk && entries.length) {
@@ -328,7 +351,8 @@ export function createLure(db, { talk = null, hash, roomName, themesOf, profileO
         const j = parse(await ask(talk, { schema: NUDGE_SCHEMA,
           system: 'You write a short note from Continuum, a philosophy app, to its user, as if from a well-read friend who has been thinking about something they said: one or two sentences, under 160 characters, no greeting beyond "Hey" at most, no emoji, no exclamation marks, never needy or guilt-tripping (never "we miss you", never mention how long it has been). Pick one thing they wrote that is worth coming back to, refer to it specifically (quote a few of their words, or name the idea), and ask a real, light question about it, e.g. "Last week you wrote about Seneca and anger. Did that hold up?"',
           content: `${profileOf(uid) ? `What Continuum has learned about them (loose inferences; use only to choose what will speak to them, never mention it): ${profileOf(uid)}\n\n` : ''}What they have written (newest first):\n${entries.slice(0, 8).map((e) => `${e.local_date} on "${e.title}"${e.thinker ? ` (${e.thinker})` : ''}: ${snip(e.body, 240)}`).join('\n')}\n\nToday is ${sqlTime(now).slice(0, 10)}.` }));
-        if (j?.text?.trim()) return j.text.trim().slice(0, 240);
+        // Never guilt, never a stock line: if one slips in, the plain callback below goes instead.
+        if (j?.text?.trim() && !GUILT.test(j.text) && !hasStockLine(j.text)) return j.text.trim().slice(0, 240);
       } catch (e) { log(`nudge text: ${e.message}`); }
     }
     const e = older[0] ?? entries[0];
@@ -337,6 +361,8 @@ export function createLure(db, { talk = null, hash, roomName, themesOf, profileO
       const when = days <= 1 ? 'Yesterday' : days < 7 ? 'The other day' : days < 14 ? 'Last week' : 'A while back';
       return `${when} you wrote about "${e.title}": "${snip(e.body, 60)}" Did that hold up?`;
     }
+    const fav = favoriteThinker(db, uid);
+    if (fav) return callbackLine(fav);
     return 'Hey. There\'s a question waiting for you, whenever you have a minute.';
   }
   // Called every few minutes on the server. Returns how many went out.

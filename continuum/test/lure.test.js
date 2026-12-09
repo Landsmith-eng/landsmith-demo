@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openDb, seedContent } from '../db.js';
 import { createApp } from '../app.js';
 import { createLure, readReaction, ackFor, nudgeGapHours } from '../lure.js';
+import { COOKIES } from '../pacing.js';
 import * as content from '../content/index.js';
 
 async function boot(opts = {}) {
@@ -160,8 +161,16 @@ test('nudges: a couple a week at most, backing off on silence, only in the dayti
     db.prepare("INSERT INTO events (user_id, kind, local_date, at) VALUES (?, 'open', '2026-11-06', '2026-11-06 15:00:00')").run(uid);
     assert.equal(lure.nudgeDue(uid, at('2026-11-08 18:00:00'), tz), false);
     assert.equal(lure.nudgeDue(uid, at('2026-11-09 00:00:00'), tz), true);
-    const text = await lure.nudgeText(uid, at('2026-11-09 18:00:00'));
+    // Change order (pacing): the first line after they go quiet is a light thought, not a pitch; the next is the callback
+    // in their own words; after two unanswered, quiet until they come back.
+    const cookie = await lure.nudgeText(uid, at('2026-11-09 18:00:00'));
+    assert.ok(COOKIES.includes(cookie), cookie);
+    db.prepare('INSERT INTO nudges (user_id, text, delivered, sent_at) VALUES (?, ?, 1, ?)').run(uid, cookie, '2026-11-09 18:00:00');
+    const text = await lure.nudgeText(uid, at('2026-11-12 18:00:00'));
     assert.match(text, /Last week you wrote about ".+": "Anger is mostly fear wearing armour\." Did that hold up\?/);
+    db.prepare('INSERT INTO nudges (user_id, text, delivered, sent_at) VALUES (?, ?, 1, ?)').run(uid, text, '2026-11-12 18:00:00');
+    assert.equal(lure.nudgeDue(uid, at('2026-12-30 18:00:00'), tz), false, 'two unanswered: quiet until they come back');
+    db.prepare('DELETE FROM nudges WHERE user_id = ?').run(uid);
     // A nudge shows once on the opening screen, as the opener.
     db.prepare('INSERT INTO nudges (user_id, text, delivered) VALUES (?, ?, 1)').run(uid, text);
     const next = (await call(`/api/lure?date=${day(1)}`, { token })).json;
