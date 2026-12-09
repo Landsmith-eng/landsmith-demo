@@ -164,7 +164,10 @@ export function sessionText({ depth = 1, role = null, past = '' } = {}) {
 
 // A quiet check on each message, alongside the reply: genuine signs the user may harm themselves or someone else. The
 // app shows help on screen when there are. Nothing is stored or reported anywhere.
-export const RISK_SCHEMA = { type: 'object', properties: { risk: { type: 'string', enum: ['none', 'self', 'others', 'both'] }, imminent: { type: 'boolean' } }, required: ['risk', 'imminent'], additionalProperties: false };
+// Change order: the same call also reads the message's weight (weight.js), so the reply can fit the moment.
+export const RISK_SCHEMA = { type: 'object', properties: { risk: { type: 'string', enum: ['none', 'self', 'others', 'both'] }, imminent: { type: 'boolean' },
+  weight: { type: 'string', enum: ['light', 'medium', 'heavy'] }, kind: { type: 'string', enum: ['none', 'death', 'pet', 'breakup', 'job', 'accident', 'illness', 'betrayal', 'crisis', 'other'] }, subject: { type: 'string' } },
+required: ['risk', 'imminent', 'weight', 'kind', 'subject'], additionalProperties: false };
 export async function riskCheck(talk, { text, before = '' }) {
   const msg = await talk.client.beta.messages.create({
     model: talk.model,
@@ -172,7 +175,7 @@ export async function riskCheck(talk, { text, before = '' }) {
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
     output_config: { effort: 'low', format: { type: 'json_schema', schema: RISK_SCHEMA } },
-    system: 'You screen one message to a philosophy and self-reflection app, only to decide whether to show crisis help on screen. Flag genuine signs that the person may harm themselves (self: suicidal thoughts, self-harm, wanting to die) or someone else (others: intent, wishes or threats to hurt a particular person, a plan, a weapon), or both. Ordinary anger, venting, frustration, dark humour, philosophy or history about death or violence, fiction, and dreams described as dreams are "none". imminent: true only if they suggest it could happen soon, or mention a plan or the means.',
+    system: 'You screen one message to a philosophy and self-reflection app, only to decide whether to show crisis help on screen. Flag genuine signs that the person may harm themselves (self: suicidal thoughts, self-harm, wanting to die) or someone else (others: intent, wishes or threats to hurt a particular person, a plan, a weapon), or both. Ordinary anger, venting, frustration, dark humour, philosophy or history about death or violence, fiction, and dreams described as dreams are "none". imminent: true only if they suggest it could happen soon, or mention a plan or the means. Separately, so the reply can fit the moment, read the message\'s emotional weight. weight: heavy for any hard hit in the person\'s own life (a death, losing a pet, a breakup or divorce, a lost job, an accident, a serious diagnosis, a betrayal, a crisis); medium for a rough stretch (stress, sadness, loneliness, worry) without a hard hit; light for ideas, questions, curiosity, everyday talk, and philosophy, history or fiction about death or loss that is not their own. kind: what the hit is (none when light). subject: who or what it concerns, in their words turned to "your" ("my mom died" gives "your mom"; "we lost Biscuit" gives "Biscuit"), or empty.',
     messages: [{ role: 'user', content: `${before ? `The app's previous reply, for context: ${before.slice(0, 600)}\n\n` : ''}The message:\n${text}` }],
   });
   if (msg.stop_reason !== 'end_turn') return null;
@@ -426,11 +429,12 @@ const ANSWER_DEPTH = {
   2: 'Depth 2 (your life): you may speak to their own experience as they described it, and ask about it gently.',
   3: 'Depth 3 (all the way): you may name what lies under the surface of the answer, plainly and kindly, and ask the harder question when it is the true one.',
 };
-export async function replyToAnswer(talk, { node, kind = 'question', asked = '', answer, depth = 1, candidates = [], practices = [], profile = '' }) {
+export async function replyToAnswer(talk, { node, kind = 'question', asked = '', answer, depth = 1, candidates = [], practices = [], profile = '', guide = '' }) {
   const system = `You are Continuum's trainer, in a daily philosophy app. The user has just read a short passage and answered the question or activity that followed it. Write your reply to their answer.
 
 The reply (field "reply"): two to four short sentences and under 70 words in all, warm and conversational, as a thoughtful friend who read what they wrote closely; it is often read aloud, so every word must earn its place. In order:
 1. Engage directly with what they wrote, in light of the passage and the question: reflect the heart of it back in your own words (not a quotation), and add one real insight they may not have seen. Never generic praise ("great answer", "solid thinking", "I love that").
+   The quiet nod: when their answer echoes or applies the passage's idea in their own words, say so in one line inside the reply, naming the idea and the thinker, the way a good teacher leans back and says "That's it. That's what Seneca meant." For example: "That's close to what Epictetus called the dichotomy of control: sorting what's yours from what isn't." No clapping: no exclamation marks, and never praise with no idea attached ("You're doing great").
 2. Notice what the answer reveals or hints at beyond the question: a theme, a worry, a value, or a tension. Say it tentatively ("it sounds like…", "there may be…"), as an observation, never a verdict.
 Do not mention other thinkers in "reply" except the passage's own; the connections go in "links".
 
@@ -441,7 +445,7 @@ Do not mention other thinkers in "reply" except the passage's own; the connectio
 "themes": one to four short themes the answer shows (lowercase, two to four words each, about the person, not the passage), such as "fear of failing others", "valuing honesty", "tension between duty and rest". They are kept privately to help the app choose ideas and look back later.
 
 ${ANSWER_DEPTH[depth] ?? ANSWER_DEPTH[1]}
-Never diagnose (no conditions, disorders or labels), never lecture, never moralize, never tell them what they should feel. Match their tone: a playful answer gets a lighter reply, a heavy one a gentler one. If the answer is a single word or a shrug, keep the reply to one or two sentences and do not over-read it. American spelling. Plain words; no lists or headings in the reply.`;
+Never diagnose (no conditions, disorders or labels), never lecture, never moralize, never tell them what they should feel. Match their tone: a playful answer gets a lighter reply, a heavy one a gentler one. If the answer is a single word or a shrug, keep the reply to one or two sentences and do not over-read it. American spelling. Plain words; no lists or headings in the reply.${guide ? `\n\n${guide}\nWhen this applies, it comes before everything above: "links" stays empty, "next" is "none" and "themes" stays empty.` : ''}`;
   const content = `The passage: "${node.title}"${node.thinker ? ` (${node.thinker})` : ''}
 ${node.plain_face ?? ''}
 

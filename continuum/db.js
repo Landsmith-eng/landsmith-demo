@@ -459,6 +459,18 @@ CREATE TABLE IF NOT EXISTS revisits (
   local_date TEXT NOT NULL,
   PRIMARY KEY (user_id, talk_id, name)
 );
+-- Change order: the weight of what they said, by day: its level and kind only, never the words (weight.js).
+CREATE TABLE IF NOT EXISTS weights (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  local_date TEXT NOT NULL,
+  level TEXT NOT NULL,                 -- light|medium|heavy
+  kind TEXT NOT NULL,                  -- none|death|pet|breakup|job|accident|illness|betrayal|crisis|other
+  source TEXT NOT NULL,                -- talk|answer|respond
+  at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS weights_user ON weights(user_id, local_date);
+
 CREATE TABLE IF NOT EXISTS settings (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
@@ -469,7 +481,10 @@ CREATE TABLE IF NOT EXISTS settings (
 const LATER_COLUMNS = [['nodes', 'misreading', 'TEXT'], ['nodes', 'analysis_url', 'TEXT'], ['nodes', 'image', 'TEXT'], ['nodes', 'room', 'TEXT'],
   ['nodes', 'opinions', 'TEXT'], ['nodes', 'as_of', 'TEXT'], ['cases', 'prefer', 'TEXT'],
   ['talks', 'vias', 'TEXT'], ['talks', 'sources', 'TEXT'], ['talks', 'summary', 'TEXT'],
-  ['users', 'depth', 'INTEGER'], ['users', 'plan', 'TEXT'], ['talks', 'depth', 'INTEGER'], ['talks', 'role', 'TEXT'], ['path_runs', 'first_practice', 'TEXT']];
+  ['users', 'depth', 'INTEGER'], ['users', 'plan', 'TEXT'], ['talks', 'depth', 'INTEGER'], ['talks', 'role', 'TEXT'], ['path_runs', 'first_practice', 'TEXT'],
+  // Change order: heavy mode (since when, about what), and the welcome guide (on/off, last step, voice).
+  ['users', 'heavy_since', 'TEXT'], ['users', 'heavy_kind', 'TEXT'], ['users', 'heavy_subject', 'TEXT'],
+  ['users', 'guide', 'TEXT'], ['users', 'guide_step', 'INTEGER'], ['users', 'guide_voice', 'TEXT']];
 
 export function openDb(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
