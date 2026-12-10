@@ -45,6 +45,16 @@ if (BACKUP_DIR && DB_PATH !== ':memory:') {
   setTimeout(backup, 60_000); // a minute after start, then daily
   setInterval(backup, 24 * 3600_000).unref();
 }
+// A test copy (a second, free Render service): its disk is wiped whenever it sleeps, so with CONTINUUM_TEST_TOKEN set it
+// loads the content when empty and keeps one tester's link working (?u=<token>). Never set on the live service.
+if (process.env.CONTINUUM_TEST_TOKEN) {
+  if (!db.prepare('SELECT COUNT(*) AS n FROM nodes').get().n) {
+    const { seedContent } = await import('./db.js');
+    seedContent(db, await import('./content/index.js'));
+    console.log('Test copy: content loaded.');
+  }
+  db.prepare('INSERT OR IGNORE INTO users (token, name) VALUES (?, ?)').run(process.env.CONTINUUM_TEST_TOKEN, process.env.CONTINUUM_TEST_NAME || 'Tester');
+}
 const { nodes, pictures } = db.prepare(
   'SELECT COUNT(*) AS nodes, COUNT(CASE WHEN seq IS NOT NULL AND image IS NOT NULL THEN 1 END) AS pictures FROM nodes').get();
 if (nodes === 0) console.warn('No content loaded. Run `npm run seed` first.');
