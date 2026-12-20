@@ -22,7 +22,7 @@ import { SURVEYS, surveyById, checkAnswers } from './public/surveys.js';
 import { SCHOOLS } from './content/schools.js';
 // The guide to the psychotherapies (content/therapies.js); without it, plans simply have no programme.
 const { THERAPIES = [], PROBLEMS = {} } = await import('./content/therapies.js').catch(() => ({}));
-import { RULES as CACHE_PROBE, replyToAnswer, systemBlocks, answer, referencedIds, MAX_USER_TEXT, MODES, writeProblem, writeHomework, noteViews, moderate, askBack, summarizeTalk, writeReflection, sessionText, riskCheck, interviewStep, writePlan, checkIn, sessionReply, retailor, findHelp } from './talk.js';
+import { RULES as CACHE_PROBE, replyToAnswer, systemBlocks, answer, referencedIds, MAX_USER_TEXT, MODES, writeProblem, writeHomework, writeDeepDive, noteViews, moderate, askBack, summarizeTalk, writeReflection, sessionText, riskCheck, interviewStep, writePlan, checkIn, sessionReply, retailor, findHelp } from './talk.js';
 // Free college courses to go further (links only); absent until content/courses.js exists.
 const { COURSES = [], COURSE_LINKS = {} } = await import('./content/courses.js').catch(() => ({}));
 import { computeLayouts, ERAS, eraOf, LANES, TIME_TICKS } from './map.js';
@@ -2120,6 +2120,45 @@ ${n ? `<p style="opacity:.8">${esc(n.source_citation ?? n.title)}</p>` : ''}<p><
       if (sheet) hwq.put.run(n.id, JSON.stringify(sheet));
       res.json({ ...base, sheet });
     } catch (e) { console.warn(`Homework for ${n.id}: ${e.status ?? ''} ${e.message}`); res.json({ ...base, sheet: null }); }
+  });
+  // Change order 7, the deep dive: written on the first tap for an idea (one Claude call), then kept for everyone. Not
+  // offered in a heavy stretch. Where each person stopped is kept, so a pause picks up there.
+  const ddq = {
+    get: db.prepare('SELECT body FROM deep_dives WHERE node_id = ?'),
+    put: db.prepare('INSERT OR IGNORE INTO deep_dives (node_id, body) VALUES (?, ?)'),
+    spot: db.prepare('SELECT part FROM deep_dive_spots WHERE user_id = ? AND node_id = ?'),
+    seen: db.prepare("SELECT 1 FROM trainer_log WHERE user_id = ? AND node_id = ? AND action = 'shown' LIMIT 1"),
+    wrote: db.prepare('SELECT 1 FROM journal WHERE user_id = ? AND node_id = ? LIMIT 1'),
+    setSpot: db.prepare(`INSERT INTO deep_dive_spots (user_id, node_id, part) VALUES (?, ?, ?)
+      ON CONFLICT (user_id, node_id) DO UPDATE SET part = excluded.part`),
+  };
+  const diveWriting = new Map();
+  app.get('/api/deepdive/:id', auth, async (req, res) => {
+    const uid = req.user.id; const date = localDate(req.query.date);
+    const n = q.node.get(req.params.id);
+    // An idea still ahead on their daily line stays hidden, unless the trainer has already shown it or they wrote on it.
+    const met = n && (ddq.seen.get(uid, n.id) || ddq.wrote.get(uid, n.id));
+    if (!n || n.type === 'practice' || (!met && hiddenIn(talkStates(uid, date), n))) return res.status(404).json({ error: 'not_found' });
+    const base = { id: n.id, title: n.title, thinker: n.thinker, part: ddq.spot.get(uid, n.id)?.part ?? 0 };
+    const have = ddq.get.get(n.id);
+    if (have) return res.json({ ...base, episode: JSON.parse(have.body) });
+    if (heavyOf(uid, date) && req.query.anyway !== '1') return res.status(409).json({ error: 'heavy' });
+    if (!talk) return res.json({ ...base, episode: null, talk: false });
+    try {
+      if (!diveWriting.has(n.id)) diveWriting.set(n.id, writeDeepDive(talk, n, talkIdea(uid, date, new Map(), n.id)).finally(() => diveWriting.delete(n.id)));
+      const episode = await diveWriting.get(n.id);
+      if (episode) ddq.put.run(n.id, JSON.stringify(episode));
+      res.json({ ...base, episode });
+    } catch (e) {
+      if (e.status === 402) return res.status(402).json({ error: 'allowance', allowance: e.allowance });
+      console.warn(`Deep dive for ${n.id}: ${e.status ?? ''} ${e.message}`); res.json({ ...base, episode: null });
+    }
+  });
+  app.post('/api/deepdive/:id/spot', auth, (req, res) => {
+    const n = q.node.get(req.params.id); const part = req.body?.part;
+    if (!n) return res.status(404).json({ error: 'not_found' });
+    if (!Number.isInteger(part) || part < 0 || part > 200) return res.status(400).json({ error: 'bad_part' });
+    ddq.setSpot.run(req.user.id, n.id, part); res.json({ ok: true });
   });
   app.post('/api/homework/:id', auth, (req, res) => {
     const uid = req.user.id; const date = localDate(req.body?.date);

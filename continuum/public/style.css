@@ -1253,3 +1253,9 @@ html.can-speak.page-listen .listen { display: inline-flex; }
 .answer-help { border-left: 3px solid var(--accent); padding: 6px 10px; margin: 6px 0 10px; font-size: .92rem; }
 /* The reply setting beside Speak and Send: small, so the composer stays calm. */
 .talk-compose .reply-toggle { font-size: .82rem; padding: 6px 10px; margin: 0 auto 0 8px; opacity: .85; }
+
+/* Deep dive: the part being read stands out; the skeptic sits a little to the right. */
+.dive-turn { margin: 14px 0; padding: 10px 12px; border-radius: 12px; border-left: 3px solid transparent; transition: background .3s, border-color .3s; }
+.dive-turn.skeptic { margin-left: 18px; }
+.dive-turn.on { background: color-mix(in srgb, var(--warm) 14%, transparent); border-left-color: var(--warm); }
+.dive-turn p { margin: .3em 0 0; }

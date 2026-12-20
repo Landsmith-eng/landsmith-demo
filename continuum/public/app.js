@@ -84,6 +84,7 @@ function render(...nodes) {
   stopTopic(); // leaving a Parthenon topic closes its live line
   if (talkPlayer.state !== 'idle') stopTalkVoice(); // leaving a reply being read aloud stops it
   stopPassage(); // a passage's own visitor leaves with it
+  stopDeepDive(); // and a deep dive stops talking
   pinPlace = pinNext; pinNext = null; // the screen being drawn is the one just remembered, or one not to come back to
   document.documentElement.classList.remove('talk-calm', 'peek', 'speaking');
   document.documentElement.classList.remove('map-full');
@@ -373,6 +374,7 @@ function conceptPanels(node, trail, { intro = null } = {}) {
       h('button', { type: 'button', class: 'btn ghost', onclick: () => showGallery('themes') }, 'Browse the themes'),
       h('button', { type: 'button', class: 'btn ghost', onclick: () => showTalk({ about: node }) }, 'Talk it through'),
       node.type !== 'practice' && h('button', { type: 'button', class: 'btn ghost', onclick: () => showHomework(node) }, 'Homework sheet'),
+      node.type !== 'practice' && !heavyNow && h('button', { type: 'button', class: 'btn ghost', onclick: () => showDeepDive(node) }, 'Deep dive'),
       node.type !== 'practice' && h('button', { type: 'button', class: 'btn ghost', onclick: () => showTalk({ about: node, mode: 'teach' }) }, 'Teach it back'),
       node.type !== 'practice' && h('button', { type: 'button', class: 'btn ghost', onclick: () => showParthenon({ idea: node }) }, 'Discuss it with your group'),
       h('button', { type: 'button', class: 'btn', onclick: showToday }, 'Back to today\'s question')),
@@ -3148,6 +3150,91 @@ function showTalkHistory() {
 // Talk, or just carry it through the day.
 // ── Homework: a sheet for one idea, in the shapes a college course uses. Each part asks you to write first; the model
 // answer opens only after you have. Answers are kept as you type. ──
+// ── Deep dive (change order 7): a podcast-style episode on one idea, a teacher and a skeptic in two of the phone's own
+// voices, with every word on screen. Play, pause, and pick up where you stopped (kept on the server). At the end, Dig
+// deeper: the main arguments and critics. Written on the first tap for an idea, then kept for everyone. ──
+var heavyNow = false; // var: read by render() and screens drawn before this line runs
+var diveRun = null;
+function stopDeepDive() { if (diveRun) { diveRun.stop = true; diveRun = null; speech?.cancel(); } }
+async function diveVoices() {
+  if (!speech) return [null, null];
+  let all = speech.getVoices();
+  if (!all.length) await new Promise((r) => { speech.addEventListener('voiceschanged', r, { once: true }); setTimeout(r, 1200); });
+  all = speech.getVoices();
+  const lang = (navigator.language || 'en').slice(0, 2);
+  const mine = all.filter((v) => v.lang?.toLowerCase().startsWith(lang));
+  const pool = mine.length ? mine : all;
+  const local = pool.filter((v) => v.localService);
+  const pick = (local.length > 1 ? local : pool);
+  return [pick[0] ?? null, pick.find((v) => v !== pick[0]) ?? pick[0] ?? null];
+}
+function showDeepDive(node) {
+  return guarded(async () => {
+    const status = h('p', { class: 'muted' }, 'Writing the episode. The first time for an idea takes about a minute; after that it is ready at once.');
+    render(h('h1', {}, 'Deep dive'), h('p', {}, node.title), status);
+    let d;
+    try { d = await api(`/api/deepdive/${encodeURIComponent(node.id)}?date=${today()}`); }
+    catch (e) {
+      if (e.status === 409) return status.replaceChildren('Not today. Deep dives can wait while things are hard. ', h('button', { type: 'button', class: 'link', onclick: () => showTalk({}) }, 'Talk instead'));
+      if (e.status === 402) return status.replaceChildren('This month\'s Claude allowance is used up, so a new episode can\'t be written just now.');
+      throw e;
+    }
+    if (!d.episode) return status.replaceChildren(d.talk === false ? 'Deep dives are written by Claude, which is not switched on here.' : 'The episode could not be written just now. Try again in a little while.');
+    const ep = d.episode;
+    const label = { teacher: 'Teacher', skeptic: 'Skeptic' };
+    const rows = ep.segments.map((seg, i) => h('div', { class: `dive-turn ${seg.who}`, 'data-i': i },
+      h('div', { class: 'eyebrow' }, label[seg.who] ?? seg.who), h('p', {}, seg.text)));
+    let at = Math.min(d.part ?? 0, ep.segments.length - 1);
+    const play = h('button', { type: 'button', class: 'btn' }, at > 0 ? 'Resume' : 'Play');
+    const restart = h('button', { type: 'button', class: 'btn ghost' }, 'From the start');
+    const where = h('p', { class: 'muted small' });
+    const dig = h('section', { class: 'diary-block', hidden: true }, h('h2', {}, 'Dig deeper'),
+      ...ep.dig.map((x) => h('p', {}, h('strong', {}, `${x.name}: `), x.point)),
+      h('div', { class: 'row', style: 'justify-content:flex-start;gap:8px' },
+        h('button', { type: 'button', class: 'btn ghost', onclick: () => showTalk({ about: { title: node.title } }) }, 'Talk it over')));
+    const save = (i) => api(`/api/deepdive/${encodeURIComponent(node.id)}/spot`, { method: 'POST', body: { part: i } }).catch(() => {});
+    const mark = (i) => {
+      rows.forEach((r, k) => r.classList.toggle('on', k === i));
+      where.textContent = `Part ${i + 1} of ${rows.length}`;
+      rows[i]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    };
+    async function go(from) {
+      stopDeepDive();
+      const run = diveRun = { stop: false };
+      play.textContent = 'Pause';
+      const [teacher, skeptic] = await diveVoices();
+      for (let i = from; i < ep.segments.length; i++) {
+        if (run.stop) return;
+        at = i; mark(i); save(i);
+        const seg = ep.segments[i];
+        const voice = seg.who === 'skeptic' ? skeptic : teacher;
+        // With only one voice on the phone, the skeptic still sounds apart: a lower pitch.
+        for (const part of sentences(seg.text)) {
+          if (run.stop) return;
+          await new Promise((resolve) => {
+            const u = new SpeechSynthesisUtterance(part);
+            if (voice) { u.voice = voice; u.lang = voice.lang; }
+            u.rate = .95 * readRate(); u.pitch = seg.who === 'skeptic' && skeptic === teacher ? .8 : 1;
+            u.onend = u.onerror = resolve; speech.speak(u);
+          });
+        }
+      }
+      if (run.stop) return;
+      diveRun = null; save(0); at = 0; play.textContent = 'Play again'; dig.hidden = false; where.textContent = 'The end. Dig deeper below, if you like.';
+    }
+    play.addEventListener('click', () => {
+      if (!speech) { dig.hidden = false; return notice('This phone has no built-in voice, so the episode is here to read.'); }
+      if (diveRun) { stopDeepDive(); play.textContent = 'Resume'; save(at); return; }
+      go(at);
+    });
+    restart.addEventListener('click', () => { at = 0; dig.hidden = true; go(0); });
+    rows.forEach((r, i) => r.addEventListener('dblclick', () => go(i)));
+    render(h('h1', {}, 'Deep dive'), h('p', {}, ep.title || node.title), h('p', { class: 'muted small' }, `${node.title}${d.thinker ? ` · ${d.thinker}` : ''}. A teacher and a skeptic, about ten minutes. Double-tap any part to start there.`),
+      h('div', { class: 'row', style: 'justify-content:flex-start;gap:8px;position:sticky;top:0;z-index:3' }, play, restart), where, ...rows, dig);
+    if (at > 0) mark(at);
+    if (at === 0 && (d.part ?? 0) === 0) where.textContent = `${rows.length} parts`;
+  });
+}
 function showHomework(node) {
   setNav('');
   return guarded(async () => {
@@ -4049,6 +4136,7 @@ function showTrainer() {
     // The greeting and the day's message together, straight away; the questions come after a little while.
     const [o, next] = await Promise.all([api(`/api/lure?date=${today()}&peek=1`), api(`/api/trainer/next?date=${today()}`)]);
     store.set(GREETED_KEY, today());
+    heavyNow = Boolean(o.heavy);
     if (o.heavy) return heavyCheckIn(o);
     if (!next.story) trainerWelcome(o); else trainerStoryView(next.story, { greet: o });
     offerTour(o);
@@ -4172,6 +4260,7 @@ function trainerStoryView(s, { greet = null, img = null, task = null } = {}) {
   const choiceRow = h('div', { class: 'trainer-words' },
     word('Thoughts', () => reflectOn()),
     word('Talk', act({ go: 'talk' })),
+    !heavyNow && word('Deep dive', () => { trainerLog(s, 'deeper'); showDeepDive({ id: s.id, title: s.title }); }),
     word('More, please', act({ go: 'more' })));
   const pushBox = s.push && (s.push.kind === 'invite' ? inviteBox(s.push) : s.push.kind === 'dare' ? dareBox(s.push)
     : h('div', { class: 'trainer-push' }, h('p', { class: 'push-text' }, s.push.text), h('div', { class: 'trainer-words' }, h('button', { type: 'button', class: 'trainer-word', onclick: act(s.push) }, s.push.label))));
@@ -4979,7 +5068,7 @@ showPractice = navigable('practice', showPractice); showPlans = navigable('plans
 showGallery = navigable('gallery', showGallery); showMap = navigable('map', showMap); showToday = navigable('today', showToday);
 showJournal = navigable('you', showJournal); showTalk = navigable('talk', showTalk); showPrivacy = navigable('privacy', showPrivacy); showLearned = navigable('learned', showLearned);
 showPaths = navigable('paths', showPaths); showPathOutcome = navigable('path-outcome', showPathOutcome); showTalkHistory = navigable('talks', showTalkHistory);
-showHomework = navigable('homework', showHomework); showStance = navigable('stance', showStance); walkTo = navigable('idea', walkTo);
+showHomework = navigable('homework', showHomework); showDeepDive = navigable('deepdive', showDeepDive); showStance = navigable('stance', showStance); walkTo = navigable('idea', walkTo);
 showMind = navigable('mind', showMind); showFindHelp = navigable('find-help', showFindHelp); showHandover = navigable('handover', showHandover);
 showTherapies = navigable('therapies', showTherapies); showTherapy = navigable('therapy', showTherapy); showSchool = navigable('school', showSchool);
 showSurvey = navigable('survey', showSurvey); showSurveyResult = navigable('survey-result', showSurveyResult); showThink = navigable('think', showThink);

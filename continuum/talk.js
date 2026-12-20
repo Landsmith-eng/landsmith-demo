@@ -341,6 +341,39 @@ Model answers are examples of a good answer, not the only one. Never invent quot
   try { return JSON.parse(text); } catch { return null; }
 }
 
+// A deep dive: a podcast-style episode on one idea, about ten minutes read aloud, between a teacher and a skeptic, and
+// a second layer (the main arguments and critics) for whoever wants more. Written once per idea and kept.
+export const DEEP_DIVE_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    segments: { type: 'array', items: { type: 'object', properties: { who: { type: 'string', enum: ['teacher', 'skeptic'] }, text: { type: 'string' } }, required: ['who', 'text'], additionalProperties: false } },
+    dig: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, point: { type: 'string' } }, required: ['name', 'point'], additionalProperties: false } },
+  },
+  required: ['title', 'segments', 'dig'],
+  additionalProperties: false,
+};
+export async function writeDeepDive(talk, n, context) {
+  const msg = await talk.client.beta.messages.create({
+    model: talk.model,
+    max_tokens: 32000,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: DEEP_DIVE_SCHEMA } },
+    system: `You write deep-dive episodes for Continuum, a daily philosophy app: a short podcast on one idea, read aloud on a phone by two voices, for curious adults with no background. About ten minutes spoken: 1,300 to 1,600 words in all.
+- Two speakers take turns: the teacher, who knows the idea well and explains it plainly, and the skeptic, a sharp, friendly listener who pushes back, asks what a word means, and tests it on real life. 20 to 30 turns, most of two to five sentences.
+- Cover, in a natural order: what the idea says, in plain words; where it came from (the thinker, the time, what they were answering); who pushed back and why; how it plays out on an ordinary workday or at home, with a concrete example; and where it still holds or strains. End on one question the listener can take into their day.
+- Written to be heard: short sentences, no lists, no headings, no formatting, no stage directions, no speaker names inside the text. Plain American English.
+- dig: the second layer for whoever wants more, three to five entries: a main argument for the idea or a named critic (name: the argument or the person), each with its point in two or three sentences.
+- title: a short title for the episode.
+Quote a source only word for word, and only if you are sure of it. Never invent quotations, dates or sources.`,
+    messages: [{ role: 'user', content: `Write the deep-dive episode for this idea.\n\n${context}` }],
+  });
+  if (msg.stop_reason === 'refusal' || msg.stop_reason === 'max_tokens') return null;
+  const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  try { const ep = JSON.parse(text); return ep.segments?.length ? ep : null; } catch { return null; }
+}
+
 // What the user believes or wants, noted from what they said: one short record per view or goal, in their own sense
 // (never stronger than they put it), with the ideas on the map it bears on. These steer the next daily ideas, and Talk
 // brings them back later to compare. Returns { views: [{ kind, topic, text, ideas }] } or null.

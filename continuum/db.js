@@ -238,6 +238,19 @@ CREATE TABLE IF NOT EXISTS homework (
   body TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Deep dives: one two-voice episode per idea, written once by Claude on the first tap and kept (JSON, see
+-- DEEP_DIVE_SCHEMA in talk.js); and where each person stopped listening (a part number), to pick up there.
+CREATE TABLE IF NOT EXISTS deep_dives (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id),
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS deep_dive_spots (
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  node_id TEXT NOT NULL REFERENCES nodes(id),
+  part INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, node_id)
+);
 -- What the user wrote on a sheet: one answer per part (e.g. "reading_0", "argument", "essay").
 CREATE TABLE IF NOT EXISTS homework_answers (
   user_id INTEGER NOT NULL REFERENCES users(id),
