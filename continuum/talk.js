@@ -322,7 +322,7 @@ export const HOMEWORK_SCHEMA = {
 export async function writeHomework(talk, n, context) {
   const msg = await talk.client.beta.messages.create({
     model: talk.model,
-    max_tokens: 32000,
+    max_tokens: 16000, // not streamed: the SDK refuses a non-streamed call above ~21,000 (it could pass 10 minutes)
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: HOMEWORK_SCHEMA } },
@@ -356,7 +356,7 @@ export const DEEP_DIVE_SCHEMA = {
 export async function writeDeepDive(talk, n, context) {
   const msg = await talk.client.beta.messages.create({
     model: talk.model,
-    max_tokens: 32000,
+    max_tokens: 16000, // not streamed: the SDK refuses a non-streamed call above ~21,000 (it could pass 10 minutes)
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: DEEP_DIVE_SCHEMA } },

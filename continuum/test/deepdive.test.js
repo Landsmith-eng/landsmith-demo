@@ -86,3 +86,14 @@ test('no episode if Claude returns none, and nothing is kept', async () => {
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM deep_dives').get().n, 0);
   } finally { server.close(); }
 });
+
+// The SDK refuses a call that is not streamed when its max_tokens could take past 10 minutes (above about 21,333), before
+// it is sent. That is what broke the first Deep dive and the homework sheets.
+test('deep dive and homework calls are small enough to send without streaming', async () => {
+  const { writeDeepDive, writeHomework } = await import('../talk.js');
+  const seen = [];
+  const talk = { model: 'm', client: { beta: { messages: { create: async (p) => { seen.push(p.max_tokens); return { stop_reason: 'end_turn', content: [{ type: 'text', text: '{}' }] }; } } } } };
+  await writeDeepDive(talk, { id: 'x' }, 'ctx'); await writeHomework(talk, { id: 'x' }, 'ctx');
+  assert.equal(seen.length, 2);
+  for (const t of seen) assert.ok(t <= 21333, `max_tokens ${t}`);
+});
