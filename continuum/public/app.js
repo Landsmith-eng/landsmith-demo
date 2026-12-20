@@ -3155,18 +3155,31 @@ function showTalkHistory() {
 // deeper: the main arguments and critics. Written on the first tap for an idea, then kept for everyone. ──
 var heavyNow = false; // var: read by render() and screens drawn before this line runs
 var diveRun = null;
-function stopDeepDive() { if (diveRun) { diveRun.stop = true; diveRun = null; speech?.cancel(); } }
+function stopDeepDive() { if (diveRun) { const r = diveRun; diveRun = null; r.stop = true; r.wake?.(); speech?.cancel(); audioEl.pause(); } }
+// The teacher speaks in the voice they chose for reading (You, Reading voice): the reading voice from the server, or
+// the phone voice they picked. The skeptic gets a second voice of the same kind: another reading voice (of the other
+// gender when the list says), or a phone voice of the same language and maker; failing that, the same voice lower.
 async function diveVoices() {
-  if (!speech) return [null, null];
-  let all = speech.getVoices();
-  if (!all.length) await new Promise((r) => { speech.addEventListener('voiceschanged', r, { once: true }); setTimeout(r, 1200); });
-  all = speech.getVoices();
-  const lang = (navigator.language || 'en').slice(0, 2);
-  const mine = all.filter((v) => v.lang?.toLowerCase().startsWith(lang));
-  const pool = mine.length ? mine : all;
-  const local = pool.filter((v) => v.localService);
-  const pick = (local.length > 1 ? local : pool);
-  return [pick[0] ?? null, pick.find((v) => v !== pick[0]) ?? pick[0] ?? null];
+  const plan = await voicePlan();
+  if ('el' in plan) {
+    const list = await api('/api/tts/voices').catch(() => null);
+    const teacherId = plan.el ?? list?.default ?? null;
+    const voices = (list?.voices ?? []).filter((v) => v.id !== teacherId);
+    const gender = (v) => (/\bfemale\b/i.test(v?.note ?? '') ? 'f' : /\bmale\b/i.test(v?.note ?? '') ? 'm' : '');
+    const mine = gender((list?.voices ?? []).find((v) => v.id === teacherId));
+    const other = voices.find((v) => mine && gender(v) && gender(v) !== mine) ?? voices[0] ?? null;
+    return { el: true, teacher: teacherId, skeptic: other?.id ?? teacherId, same: !other };
+  }
+  if (!speech) return { el: false, teacher: null, skeptic: null, same: true };
+  if (!speech.getVoices().length) await new Promise((r) => { speech.addEventListener('voiceschanged', r, { once: true }); setTimeout(r, 1200); });
+  const all = speech.getVoices();
+  const lang = (navigator.language || 'en').slice(0, 2).toLowerCase();
+  const teacher = plan.phone ?? all.find((v) => v.default && v.lang.toLowerCase().startsWith(lang)) ?? all.find((v) => v.lang.toLowerCase().startsWith(lang)) ?? null;
+  const tl = (teacher?.lang ?? lang).toLowerCase();
+  const maker = (v) => (v?.name ?? '').split(/\s+/)[0].toLowerCase();
+  const kin = all.filter((v) => v !== teacher && v.lang.toLowerCase() === tl && v.localService === teacher?.localService);
+  const skeptic = kin.find((v) => maker(v) === maker(teacher)) ?? kin[0] ?? null;
+  return { el: false, teacher, skeptic: skeptic ?? teacher, same: !skeptic };
 }
 function showDeepDive(node) {
   return guarded(async () => {
@@ -3202,20 +3215,30 @@ function showDeepDive(node) {
       stopDeepDive();
       const run = diveRun = { stop: false };
       play.textContent = 'Pause';
-      const [teacher, skeptic] = await diveVoices();
+      let vo = await diveVoices();
+      const clip = (i) => { const seg = ep.segments[i]; return seg ? fetchClip(seg.text, seg.who === 'skeptic' ? vo.skeptic : vo.teacher).catch(() => null) : null; };
+      let next = vo.el ? clip(from) : null;
       for (let i = from; i < ep.segments.length; i++) {
         if (run.stop) return;
         at = i; mark(i); save(i);
         const seg = ep.segments[i];
-        const voice = seg.who === 'skeptic' ? skeptic : teacher;
-        // With only one voice on the phone, the skeptic still sounds apart: a lower pitch.
+        if (vo.el) {
+          // The reading voice: each part fetched while the one before plays, so there is no gap.
+          const url = await next;
+          if (run.stop) return;
+          if (url) { next = clip(i + 1); await playClip(url, run); continue; }
+          notice('The reading voice could not be reached, so the phone\'s own voice reads the rest.');
+          vo = { ...vo, el: false, teacher: null, skeptic: null, same: true };
+        }
+        const voice = seg.who === 'skeptic' ? vo.skeptic : vo.teacher;
         for (const part of sentences(seg.text)) {
           if (run.stop) return;
           await new Promise((resolve) => {
             const u = new SpeechSynthesisUtterance(part);
             if (voice) { u.voice = voice; u.lang = voice.lang; }
-            u.rate = .95 * readRate(); u.pitch = seg.who === 'skeptic' && skeptic === teacher ? .8 : 1;
-            u.onend = u.onerror = resolve; speech.speak(u);
+            // With no second voice of the same kind, the skeptic still sounds apart: a little lower.
+            u.rate = .95 * readRate(); u.pitch = seg.who === 'skeptic' && vo.same ? .85 : 1;
+            u.onend = u.onerror = resolve; run.wake = resolve; speech.speak(u);
           });
         }
       }
@@ -3223,7 +3246,7 @@ function showDeepDive(node) {
       diveRun = null; save(0); at = 0; play.textContent = 'Play again'; dig.hidden = false; where.textContent = 'The end. Dig deeper below, if you like.';
     }
     play.addEventListener('click', () => {
-      if (!speech) { dig.hidden = false; return notice('This phone has no built-in voice, so the episode is here to read.'); }
+      if (!speech && !ttsOn) { dig.hidden = false; return notice('This phone has no built-in voice, so the episode is here to read.'); }
       if (diveRun) { stopDeepDive(); play.textContent = 'Resume'; save(at); return; }
       go(at);
     });
